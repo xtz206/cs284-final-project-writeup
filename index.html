@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Simulating and Path-Tracing Translucent Jello — Milestone</title>
+<title>Simulating and Path-Tracing Translucent Jello</title>
 <style>
   /* Close to browser defaults: serif text, black on white, default link colors. */
   body {
@@ -23,6 +23,7 @@
   figure.plot img { max-width: 560px; width: 100%; }
   figcaption { margin-top: 0.5em; font-size: 0.95em; }
   .tex-sub { font-size: 0.8em; }
+  .eq { text-align: center; margin: 0.8em 0; }
   table { border-collapse: collapse; }
   caption { caption-side: top; text-align: left; padding-bottom: 0.5em; font-size: 0.95em; }
   th, td { border: 1px solid #000; padding: 4px 6px; text-align: left; vertical-align: top; }
@@ -40,7 +41,7 @@
 <main>
 
 <header>
-  <p class="course">CS 184/284A Final Project Milestone</p>
+  <p class="course">CS 184/284A Final Project</p>
   <h1>Simulating and Path-Tracing Translucent Jello</h1>
   <ul class="team">
     <li>Eric Wu</li>
@@ -51,87 +52,269 @@
   <p>University of California, Berkeley</p>
   <p><strong>Links:</strong>
     <a href="https://xtz206.github.io/cs284-final-project-writeup/">webpage</a> &middot;
-    <a href="https://drive.google.com/file/d/1Vr6zji31stRrZ2RgoTLhGSZ76UX8I2hk/view">video</a> &middot;
-    <a href="https://docs.google.com/presentation/d/1rlSlOzmEMHZJNF2LdJRBhUEt0GewvyPUL7hgdTaFMGc/edit?usp=sharing">slides</a></p>
+    video <span class="todo">[TODO: URL]</span> &middot;
+    <a href="https://docs.google.com/presentation/d/1XJAkC2TUu1oiBlK7qyOBq1BP8UZhLeKi/edit?usp=sharing&amp;ouid=103494387257518629245&amp;rtpof=true&amp;sd=true">slides</a></p>
 </header>
 
 <h2>Abstract</h2>
 <p class="abstract">
-  We simulate a block of jello as a volumetric soft body with two solvers, a
-  mass-spring system on a tetrahedral mesh and XPBD with volume constraints, and
-  render each frame in our own path tracer as a refractive, absorbing medium. At
-  the milestone the full pipeline runs end to end: both solvers, with volume terms,
-  friction and a shaking plate, export every frame to the path tracer, and we have
-  rendered both planned scenarios (drop and shake) for both solvers.
+  We simulate jello as a volumetric soft body with two solvers on the same
+  tetrahedral mesh, a mass-spring system integrated with semi-implicit Euler and
+  XPBD with volume constraints, and render every frame in our own path tracer as a
+  refractive medium that absorbs light. To set the material we filmed a real jello
+  cup on a plate that is pushed sideways once, tracked its sway in the video, and
+  fitted a stiffness and a viscosity per solver. Both solvers then reproduce the
+  real sway frequency (4.00&nbsp;Hz) and decay rate (0.48&nbsp;s<sup>&minus;1</sup>) and stay in
+  phase with the video for more than five seconds. Using springs weighted by
+  volume, so that the fitted material does not depend on the mesh, we show that
+  the two solvers need almost the same physical viscosity: at the substep counts
+  we use, XPBD's numerical damping contributes only about 6% of the observed
+  decay, even though the same solver loses almost all of its energy within a
+  second on a stiffer test material. We render the calibrated jello in drop and
+  shake scenes, and side by side with the real video from a camera fitted to the
+  phone's.
 </p>
 
 <figure id="fig-teaser">
-  <img src="figures/I1-07_drop-impact-filmstrip.png"
-       alt="Two rows of six rendered frames of a red jello cube falling onto a floor in front of three spheres; the cube squashes and bulges on impact, then springs back up.">
-  <figcaption><strong>Figure 1.</strong> The jello drop, simulated and path traced end to end.
-    Top: mass-spring; bottom: XPBD, same material and camera. The block lands at
-    0.17&nbsp;s (top dips, sides bulge, spheres behind it are magnified), then springs
-    back. 960&times;540, 64&nbsp;spp.</figcaption>
+  <img src="figures/K2-01_real-vs-sim-filmstrip.jpg"
+       alt="Three rows of six frames of a red jello cup on a plate. Top: video of real jello swaying after the plate is pushed. Middle: path-traced frames of the simulated jello from the same viewpoint, leaning the same way at the same times. Bottom: the video with the simulated jello's outline drawn over it in cyan, following the real edges.">
+  <figcaption><strong>Figure 1.</strong> Real jello (top) and our calibrated mass-spring simulation
+    (middle), rendered from a camera fitted to the phone's, at the same
+    moments around a single sideways push of the plate (time from the start of
+    the push). Bottom: the simulated outline drawn over the video. The
+    simulated jello leans the same way at the same times; its swings are
+    slightly smaller (<a href="#sec-calib-results">Sec.&nbsp;6.3</a>).</figcaption>
 </figure>
 
-<h2>1. Progress</h2>
+<h2 id="sec-intro">1. Introduction</h2>
 
-<p><strong>Mesh.</strong> An 8&nbsp;&times;&nbsp;8&nbsp;&times;&nbsp;8-cell grid split into five
-  tetrahedra per cell, mirrored by cell parity so face diagonals match, gives a 10&nbsp;cm block
-  with 729 vertices, 2,560 tets and 768 boundary triangles.</p>
+<p>Jello is a demanding test for both halves of a graphics pipeline. Its motion
+  is a large, slowly damped wobble of a nearly incompressible solid, so the
+  simulation has to preserve volume and get the damping right. Its look comes
+  from light that refracts at the surface and is absorbed inside, so the
+  renderer has to handle a dielectric boundary around an absorbing medium.</p>
 
-<p><strong>Solvers.</strong> <em>Mass-spring</em>: a damped spring on each tet edge,
-  semi-implicit Euler, and an optional per-tet volume penalty
-  <i>E</i> = &frac12;&nbsp;<i>k</i><sub>v</sub>&nbsp;(<i>V</i> &minus; <i>V</i><sub>0</sub>)<sup>2</sup>&nbsp;/&nbsp;<i>V</i><sub>0</sub>.
-  <em>XPBD</em> <a href="#ref-macklin2016">[Macklin et al. 2016]</a>:
-  edge-distance and tet-volume constraints with substepping and one
-  symmetric Gauss&ndash;Seidel pass per substep. We match the materials by setting compliance to
-  1/<i>k</i><sub>s</sub> and 1/<i>k</i><sub>v</sub>, so differences between the solvers come from the
+<p>We built both halves. The simulator turns a tetrahedral mesh into a soft
+  body with either a mass-spring system or XPBD
+  <a href="#ref-macklin2016">[Macklin et al. 2016]</a>, with
+  volume terms, friction and moving colliders; every frame is exported to our
+  path tracer, which renders it as red jello. Since two solvers can each look
+  plausible while disagreeing with reality, we calibrated both against video
+  of a real jello cup. Our contributions are:</p>
+<ul>
+  <li>a calibration of two solver families against real video, which
+    separates physical from numerical damping: on the calibrated material
+    XPBD's numerical damping is about 6% of the real decay, and both solvers
+    need nearly the same viscosity (12.8 vs. 12.1&nbsp;Pa&nbsp;s);</li>
+  <li>springs weighted by the volume they represent, so a modulus fitted on
+    one mesh carries over to another (we fit on a cylinder and render cubes);</li>
+  <li>a cylinder tetrahedralization with the symmetry of an equilateral
+    triangle, which removes the spurious sway-to-twist coupling of
+    index-ordered splits;</li>
+  <li>an end-to-end comparison: the same jello simulated, path traced, and
+    shown next to the real video from a camera fitted to the phone's.</li>
+</ul>
+
+<h2 id="sec-related">2. Related Work</h2>
+
+<p>Mass-spring networks are simple and fast, but their parameters have no direct
+  link to an elastic material; <a href="#ref-lloyd2007">Lloyd et al. [2007]</a> derive spring stiffnesses
+  that match a linear elastic reference. Our volume weighting is a simpler
+  version of the same idea: it makes the network's energy per unit volume
+  independent of the mesh, without matching a continuum model.
+  XPBD <a href="#ref-macklin2016">[Macklin et al. 2016]</a> adds compliance to position-based constraint
+  projection, so stiffness no longer depends on the iteration count, and
+  <a href="#ref-macklin2019">Macklin et al. [2019]</a> showed that many small substeps with one
+  iteration each converge better than few large ones; we use that form.
+  Semi-implicit (symplectic) Euler conserves a modified energy over long
+  times <a href="#ref-hairer2006">[Hairer et al. 2006]</a>, which is the behavior we measure for our
+  mass-spring solver.</p>
+
+<p>Estimating simulation parameters from video has been done for
+  cloth <a href="#ref-bhat2003">[Bhat et al. 2003]</a>, and material properties can be inferred from small
+  vibrations in video <a href="#ref-davis2015">[Davis et al. 2015]</a>. Our calibration is a simple
+  instance: we fit one vibration mode's frequency and decay. The rendering
+  follows the dielectric and homogeneous-medium models in
+  PBRT <a href="#ref-pharr2023">[Pharr et al. 2023]</a>.</p>
+
+<h2 id="sec-simulation">3. Simulation</h2>
+
+<h3>3.1 Meshes</h3>
+
+<p><strong>Box.</strong> A grid of cells, each split into five tetrahedra and mirrored
+  by cell parity so that neighboring cells pick the same face diagonals. The
+  10&nbsp;cm cube in our scenes uses 8<sup>3</sup> cells: 729 vertices, 2,560 tets and 768
+  boundary triangles.</p>
+
+<p><strong>Cylinder.</strong> The real jello is a tapered cylinder, so we also build a
+  frustum mesh (<a href="#fig-mesh">Figure 2</a>). Each layer is a disk of concentric rings,
+  ring <i>i</i> having 6<i>i</i> vertices; consecutive rings are stitched into triangles,
+  and each triangle extruded between layers is a prism split into three tets.
+  The split must choose a vertex order for each prism, and the obvious choice,
+  vertex index, breaks the mesh's symmetry. With it, the mesh was stiffer in one
+  direction and a push along <i>x</i> slowly turned into sway along <i>z</i>. Ordering by
+  angle alone fixed that but left the mesh slightly chiral, so sway turned into
+  twisting. We order by the key (ring <i>i</i>, |<i>m</i> mod 2<i>i</i> &minus; <i>i</i>|) for vertex <i>m</i> of
+  ring <i>i</i>, and stitch rings along the shorter diagonal; the resulting mesh has
+  the symmetry of an equilateral triangle about its axis, and a sideways push
+  produces neither cross-sway nor twist (both stay at zero). The calibration mesh
+  has 5 rings and 8 layers: 819 vertices and 3,600 tets. A self-test checks
+  element counts, the exact frustum volume, and that the surface is closed,
+  outward facing and conforming.</p>
+
+<figure id="fig-mesh">
+  <img src="figures/K1-05_cylinder-mesh.png"
+       alt="Left: a disk triangulated into five concentric rings of triangles, with a threefold symmetric pattern. Right: a wireframe frustum seen from slightly above.">
+  <figcaption><strong>Figure 2.</strong> The calibration mesh. (a) The top face: concentric rings with a
+    symmetric split. (b) The frustum (radius 2.73&nbsp;cm at the base,
+    2.27&nbsp;cm at the top, 4&nbsp;cm tall) from the camera fitted to the video.</figcaption>
+</figure>
+
+<h3>3.2 Solvers</h3>
+
+<p><strong>Mass-spring.</strong> A damped spring along every tet edge and a per-tet
+  volume penalty
+  <i>E</i><sub>V</sub> = &frac12;&nbsp;<i>k</i><sub>v</sub>&nbsp;(<i>V</i> &minus; <i>V</i><sub>0</sub>)<sup>2</sup>&nbsp;/&nbsp;<i>V</i><sub>0</sub>,
+  integrated with semi-implicit Euler and many substeps per frame.</p>
+
+<p><strong>XPBD.</strong> Edge-distance and tet-volume constraints, one Gauss&ndash;Seidel
+  pass per substep <a href="#ref-macklin2019">[Macklin et al. 2019]</a>. We match the materials by
+  setting each constraint's compliance to the inverse of the corresponding
+  mass-spring stiffness, so differences between the solvers come from the
   integration, not the material.</p>
 
-<p><strong>Contact.</strong> Both solvers share one collider interface (signed distance,
-  normal, collider velocity) and one Coulomb friction rule, applied at the velocity
-  level for mass-spring and at the position level for XPBD. Colliders are the ground
-  and a kinematic plate shaking sinusoidally (5&nbsp;Hz, 10&nbsp;mm, near the block's sway
-  resonance of 5.5&nbsp;Hz). A sliding test matches Coulomb's stopping distance
-  <i>v</i><sub>0</sub><sup>2</sup>&nbsp;/&nbsp;2<i>&mu;g</i> within 1.5% for <i>&mu;</i>&nbsp;&le;&nbsp;0.5
-  with both solvers.</p>
+<p><strong>Springs weighted by volume.</strong> If every spring has the same
+  stiffness, refining the mesh makes the material stiffer. We therefore give
+  edge <i>e</i> with rest length <i>L</i><sub><i>e</i></sub> the weight
+  <i>w</i><sub><i>e</i></sub> = <i>s</i><sub><i>e</i></sub>&nbsp;/&nbsp;<i>L</i><sub><i>e</i></sub><sup>2</sup>, where
+  <i>s</i><sub><i>e</i></sub> is its share of the volume: one sixth of the volume of each tet containing it.
+  Its stiffness and damping are <i>k</i><sub><i>e</i></sub> = <i>E</i>&nbsp;<i>w</i><sub><i>e</i></sub> and
+  <i>c</i><sub><i>e</i></sub> = <i>&eta;</i>&nbsp;<i>w</i><sub><i>e</i></sub> (XPBD:
+  compliance 1/(<i>E</i>&nbsp;<i>w</i><sub><i>e</i></sub>), damping <i>&eta;</i>&nbsp;<i>w</i><sub><i>e</i></sub>). Under a uniform strain
+  <i>&epsilon;</i> every edge stretches by <i>&epsilon;</i>&nbsp;<i>L</i><sub><i>e</i></sub>, so the spring energy sums to</p>
+<p class="eq">&sum;<sub><i>e</i></sub> &frac12;&nbsp;<i>E</i>&nbsp;<i>w</i><sub><i>e</i></sub>&nbsp;(<i>&epsilon;</i>&nbsp;<i>L</i><sub><i>e</i></sub>)<sup>2</sup>
+  = &frac12;&nbsp;<i>E</i>&nbsp;<i>&epsilon;</i><sup>2</sup>&nbsp;<i>V</i>:</p>
+<p>the energy per unit volume does not depend on the mesh. <i>E</i> (Pa) and <i>&eta;</i>
+  (Pa&nbsp;s) are effective parameters of the spring network, not Young's modulus
+  and a continuum viscosity, but a value fitted on one mesh carries over to
+  another. For the controlled solver tests in Secs.&nbsp;<a href="#sec-cost">6.1</a>
+  and&nbsp;<a href="#sec-energy">6.2</a> we instead set one stiffness <i>k</i><sub>s</sub> for every spring of
+  the cube, which isolates the integrators' behavior from the material model.</p>
 
-<p><strong>Rendering.</strong> The simulator writes each frame's boundary surface into a
-  template COLLADA scene for our HW3 path tracer. We implemented the dielectric BSDF
-  (exact Fresnel), fixed the integrator for transmitted rays, and added a jello
-  material (ior 1.34) with Beer&ndash;Lambert absorption
-  <a href="#ref-pharr2023">[Pharr et al. 2023]</a>: a ray
-  segment that leaves the jello through its outward geometric normal ran inside it,
-  so its radiance is scaled by <i>e</i><sup>&minus;<i>&sigma;</i><sub class="tex-sub">a</sub><i>t</i></sup>.
-  This needs no inside/outside state because the mesh is watertight. Against the analytic
-  transmittance of a slab (Fresnel at both faces plus inter-reflections), renders agree within
-  1.1% for optical depths 0&ndash;2.</p>
+<h3>3.3 Contact and Driving</h3>
 
-<h2>2. Preliminary Results</h2>
+<p>Both solvers share one collider interface (signed distance, normal, collider
+  velocity) and one Coulomb friction rule, applied to velocities for
+  mass-spring and to positions for XPBD. A sliding test matches Coulomb's
+  stopping distance <i>v</i><sub>0</sub><sup>2</sup>&nbsp;/&nbsp;2<i>&mu;g</i> within 1.5% for
+  <i>&mu;</i>&nbsp;&le;&nbsp;0.5 with both solvers. Colliders are the ground and a kinematic plate that either shakes
+  sinusoidally or makes a single minimum-jerk move,
+  <i>x</i>(<i>t</i>) = <i>x</i><sub>0</sub> + <i>A</i>&nbsp;(10<i>u</i><sup>3</sup> &minus; 15<i>u</i><sup>4</sup> + 6<i>u</i><sup>5</sup>)
+  with <i>u</i> = <i>t</i>/<i>T</i>. Because the real
+  jello sticks to its plate, vertices can also be pinned: the bottom face then
+  has infinite mass and moves rigidly with the plate.</p>
 
-<p><strong>Volume preservation.</strong> Without volume terms the block loses up to
-  7&ndash;8% of its volume on impact and single tets shrink to 38&ndash;46% of their rest
-  volume. With them, both solvers stay under the proposal's 1% target
-  (<a href="#fig-volume">Figure 2</a>, <a href="#tab-solvers">Table 1</a>).</p>
+<h2 id="sec-rendering">4. Rendering</h2>
 
-<p><strong>Stability and cost.</strong> The penalty term makes explicit mass-spring
-  stiffer, so it needs more substeps (38 &rarr; 60 at <i>k</i><sub>v</sub> = 10<sup>5</sup>&nbsp;Pa;
-  159 at 10<sup>6</sup>). XPBD's volume constraints do the opposite (39 &rarr; 22), because they
-  prevent the tet inversions that limit edge-only XPBD. An XPBD substep costs about
-  5&times; a mass-spring substep, so at equal accuracy (0.3% error) the two cost
-  about the same per frame (21 vs. 19.5&nbsp;ms). Both run faster than real time.</p>
+<p>The simulator writes each frame's boundary surface into a template COLLADA
+  scene for our path tracer (built on the course's HW3). We implemented a
+  dielectric BSDF with exact Fresnel terms, fixed the integrator for transmitted
+  rays, and added a jello material (index of refraction 1.34) with Beer&ndash;Lambert
+  absorption <a href="#ref-pharr2023">[Pharr et al. 2023]</a>: a ray segment that leaves the jello through
+  its outward geometric normal ran inside it, so its radiance is scaled by
+  <i>e</i><sup>&minus;<i>&sigma;</i><sub class="tex-sub">a</sub><i>t</i></sup>.
+  This needs no inside/outside state because the mesh is
+  watertight. Against the analytic transmittance of a slab (Fresnel at both faces
+  plus inter-reflections), renders agree within 1.1% for optical depths 0&ndash;2.
+  Absorbing green and blue much more than red gives the color; for the smaller
+  calibration cup we double <i>&sigma;</i><sub>a</sub> so it reads as deeply as the real one.</p>
+
+<p>Counting emitted light after every specular bounce produced caustics but
+  filled the walls with fireflies at 64&ndash;256 samples per pixel, so we count it
+  only on purely specular camera paths; shadows under the jello are therefore
+  dark. Long internally reflected paths still leave grain near the bottom of the
+  block at 64&nbsp;spp.</p>
+
+<h2 id="sec-calibration">5. Calibration Against Real Jello</h2>
+
+<p><strong>Footage.</strong> We filmed a Jell-O cup turned out onto a plate (handheld
+  phone, 1920&times;1080, 29.97&nbsp;fps, 13.5&nbsp;s). The cup is 4&nbsp;cm tall and
+  tapered. At <i>t</i>&nbsp;&asymp;&nbsp;2.9&nbsp;s the plate is pushed sideways once; the jello's
+  base sticks to the plate and it then sways freely (<a href="#fig-teaser">Figure 1</a>).</p>
+
+<p><strong>Tracking.</strong> We remove camera shake by phase
+  correlation of the background strip above the jello. In
+  every frame we find the jello's left and right edges in each image row as the
+  sub-pixel crossing of a red-minus-green threshold, reject rows disturbed by
+  glare, and fit a straight center line through the rows
+  (<a href="#fig-tracking">Figure 3</a>). The line at the base gives the plate's motion and
+  the top minus the base gives the sway. The top face's ellipse gives the
+  camera's elevation (13.7&deg;) and the image scale.</p>
+
+<figure id="fig-tracking">
+  <img src="figures/K1-01_tracking-overlay.png"
+       alt="Six frames of the real jello with small green circles on its left and right edges and a yellow line through its middle, upright before the push and leaning afterwards.">
+  <figcaption><strong>Figure 3.</strong> Tracking the real jello: silhouette edges found per image row
+    (green) and the fitted center line (yellow), before, during and after the
+    push.</figcaption>
+</figure>
+
+<p><strong>The push and the sway.</strong> A minimum-jerk step of 1.69&nbsp;cm over
+  0.265&nbsp;s fits the plate's motion to 0.12&nbsp;mm rms, and we drive the simulated
+  plate with exactly that step. We fit the sway with a decaying cosine
+  <i>A</i>&nbsp;<i>e</i><sup>&minus;<i>&sigma;t</i></sup>&nbsp;cos(2<i>&pi;ft</i> + <i>&phi;</i>) + <i>c</i>
+  over a 4.5&nbsp;s window starting 0.1&nbsp;s
+  after the plate stops: <i>f</i> = 3.995 &plusmn; 0.003&nbsp;Hz and
+  <i>&sigma;</i> = 0.483 &plusmn; 0.017&nbsp;s<sup>&minus;1</sup> (damping ratio 0.019). The same fit, on
+  the same window, is applied to every simulation.</p>
+
+<p><strong>Fitting.</strong> The simulated jello is the frustum glued to the plate,
+  with the radii measured from the video (2.73&nbsp;cm at the base, 2.27&nbsp;cm at the
+  top). For each solver we adjust <i>E</i> by the secant method until the sway
+  frequency matches, then <i>&eta;</i> until the decay matches. Mass-spring uses 800
+  substeps per frame, XPBD 400 (<a href="#sec-cost">Sec.&nbsp;6.1</a>).</p>
+
+<p><strong>Side by side.</strong> To show the simulation next to the video we fit a
+  pinhole camera (distance, elevation, focal length and three small rotations)
+  by matching the simulated jello's silhouette, before the push, to the red
+  pixels of the video's first frame, plus the top-face ellipse. The overlap
+  (intersection over union) is 0.96; distance and focal length trade off, with a
+  shallow optimum near 40&nbsp;cm and a 29&deg; field of view. The sim's push is
+  timed so each simulated frame falls on a video frame, and the video is
+  stabilized with the tracked shake. <a href="#fig-teaser">Figure 1</a> shows the result.</p>
+
+<h2 id="sec-results">6. Results</h2>
+
+<h3 id="sec-cost">6.1 Volume Preservation and Cost</h3>
+
+<p>These tests use the 8<sup>3</sup> cube with a stiff test material
+  (<i>k</i><sub>s</sub> = 150&ndash;300&nbsp;N/m per spring, 10&ndash;20&times; stiffer than the jello we calibrate in
+  <a href="#sec-calib-results">Sec.&nbsp;6.3</a>). Without volume terms the 10&nbsp;cm block loses 7&ndash;8% of its volume on impact
+  and single tets shrink to 38&ndash;46% of their rest volume. With them, both
+  solvers stay under 1% (<a href="#fig-volume">Figure 4</a>, <a href="#tab-solvers">Table 1</a>).
+  The volume penalty makes explicit mass-spring stiffer, so it needs more
+  substeps; XPBD's volume constraints do the opposite, because they prevent the
+  tet inversions that limit edge-only XPBD. An XPBD substep costs about five
+  mass-spring substeps, so at equal accuracy the two cost about the same per
+  frame.</p>
+
+<p>The calibrated material, which is much softer, shifts this balance. Soft edges next to a
+  stiff volume term converge slowly with one constraint pass per substep: on
+  the cylinder XPBD inverts tets in the first frame at 100 substeps and needs
+  400, and on the cube drop it needs 200. Per frame, the calibration runs take
+  65&nbsp;ms (mass-spring, 800 substeps) and 102&nbsp;ms (XPBD, 400); the final cube
+  scenes take 22&ndash;29&nbsp;ms (mass-spring, 400) and 40&ndash;43&nbsp;ms (XPBD, 200).</p>
 
 <figure id="fig-volume" class="plot">
   <img src="figures/Q1-01_drop-volume-error-4-solvers.png"
        alt="Two line plots over 2.5 seconds for four solver setups. Without volume terms the volume error swings to about minus 7 percent and the smallest tet drops to 40 percent of rest volume; with volume terms both stay near zero error and above 87 percent.">
-  <figcaption><strong>Figure 2.</strong> 10&nbsp;cm drop. Top: volume error (shaded band: &plusmn;1%).
-    Bottom: the most-compressed tet's volume relative to rest.</figcaption>
+  <figcaption><strong>Figure 4.</strong> 10&nbsp;cm drop (stiff test material). Top: volume error (shaded band:
+    &plusmn;1%). Bottom: the most-compressed tet's volume relative to rest.</figcaption>
 </figure>
 
 <div class="table-wrap">
 <table id="tab-solvers">
-  <caption><strong>Table 1.</strong> 10&nbsp;cm drop on the mesh, 5&nbsp;s. Worst volume error over all
+  <caption><strong>Table 1.</strong> 10&nbsp;cm drop (stiff test material), 5&nbsp;s. Worst volume error over all
     output frames and median wall-clock time per 1/30&nbsp;s frame.</caption>
   <thead>
     <tr><th>Solver</th><th class="num">Substeps</th><th class="num">Vol. err.</th><th class="num">ms/frame</th></tr>
@@ -147,59 +330,160 @@
 </table>
 </div>
 
-<p><strong>Solver comparison.</strong> With matched materials the two solvers drop,
-  squash and rebound almost identically (<a href="#fig-teaser">Figure 1</a>). On the shaking
-  plate they sway and rock by similar amounts, but stick-slip makes their paths
-  drift apart after a few cycles. XPBD needs 100 substeps for the shake: at 50 it
-  behaves as a softer material. Below about 50 substeps XPBD also adds a spurious
-  spin on impact, which we attribute to the sequential constraint ordering.</p>
+<h3 id="sec-energy">6.2 Energy</h3>
 
-<p><strong>Rendered sequences.</strong> All four sequences (drop and shake, both solvers;
-  4&nbsp;s, 121 frames each) are rendered at 960&times;540, 64&nbsp;spp, max depth 8, with
-  worst volume errors of 0.09&ndash;0.47%. Rendering took 7.4&nbsp;h on one laptop
-  (47&ndash;65&nbsp;s per frame). Absorption gives the jello its color
-  (<a href="#fig-absorption">Figure 3</a>).</p>
+<p>To see what each integrator does to energy by itself, we squash the block to
+  80% of its height and release it in zero gravity, with no contact and no
+  damping, with matched materials (<i>k</i><sub>s</sub> = 300&nbsp;N/m,
+  <i>k</i><sub>v</sub> = 10<sup>5</sup>&nbsp;Pa). Mass-spring trades kinetic and elastic energy while the total stays
+  within about 2% for 3&nbsp;s, at every substep count above its stability limit
+  (about 70 substeps here); below it, the simulation blows up rather than
+  drifting. XPBD never blows up, but loses 96% of its energy in 0.33&nbsp;s at 150
+  substeps. Its late-time decay rate is proportional to the substep <i>h</i> (fitted
+  exponents 0.93&ndash;0.98) and doubles with each mesh refinement at fixed <i>h</i>
+  (<a href="#fig-energy">Figure 5</a>). This is the numerical damping of backward Euler, a
+  rate of about <i>h&omega;</i><sup>2</sup>: each XPBD substep evaluates the constraints at the
+  predicted positions, which makes it a linearized implicit step. In a drop on
+  this stiffer test material, XPBD settles the same way whether its damping
+  parameter is 0.02 or 0, so its numerical damping outweighs the damping it is
+  given.</p>
 
-<figure id="fig-absorption">
-  <img src="figures/R3-01_absorption-sweep.png"
-       alt="Three renders of a jello cube, from light salmon to deep red as the absorption coefficient increases.">
-  <figcaption><strong>Figure 3.</strong> Absorption coefficient <i>&sigma;</i><sub>a</sub> scaled
-    &times;0.25, &times;1, &times;4 from (3, 36, 48)&nbsp;m<sup>&minus;1</sup>: green and blue are
-    absorbed first, so the color deepens from salmon to dark red.</figcaption>
+<figure id="fig-energy">
+  <img src="figures/E1-03_energy-decay-vs-substeps.png"
+       alt="Left: energy remaining after one second against substeps; mass spring stays near one, XPBD rises from near zero towards one as substeps increase. Right: XPBD's decay rate against time step on log axes, straight lines of slope about one for three mesh resolutions.">
+  <figcaption><strong>Figure 5.</strong> Free oscillation without damping. Left: energy left after 1&nbsp;s.
+    Right: XPBD's late-time decay rate grows linearly with the substep and
+    doubles with each mesh refinement, as backward Euler's numerical damping
+    predicts.</figcaption>
 </figure>
 
-<h2>3. Progress Against the Plan</h2>
+<h3 id="sec-calib-results">6.3 Calibration</h3>
 
-<p>Every Week 1 and Week 2 item in the proposal is done, and the milestone goal
-  (both scenarios, both solvers, rendered end to end) is met. Changes from the plan:</p>
-<ul>
-  <li><em>No caustics.</em> Counting emission after every specular bounce
-    produced caustics but filled the walls with fireflies at 64&ndash;256&nbsp;spp. We
-    count it only on purely specular camera paths, so shadows under the jello
-    are dark.</li>
-  <li><em>Shake parameters.</em> We use 5&nbsp;Hz, 10&nbsp;mm instead of the sketched
-    3&nbsp;Hz, 15&nbsp;mm, at which the block just rides the plate.</li>
-  <li><em>Render noise.</em> At 64&nbsp;spp the impact frames show grain near the
-    bottom of the block, from long internally reflected paths.</li>
-</ul>
+<p>Both solvers reach the real frequency and decay (<a href="#tab-calib">Table 2</a>), and
+  their fitted materials agree within 1% in modulus and 5% in viscosity. The
+  simulated sway stays in phase with the video for more than 5&nbsp;s
+  (<a href="#fig-calib">Figure 6</a>). The simulated first swing is about 15% smaller than
+  the real one (8.2 vs. 9.6&nbsp;mm).</p>
 
-<h2>4. Updated Plan</h2>
+<p>The calibration also answers how much of the decay is numerical. With
+  <i>&eta;</i> = 0, mass-spring's sway decays at 0.011&nbsp;s<sup>&minus;1</sup>, which is not lost
+  energy (<a href="#sec-energy">Sec.&nbsp;6.2</a>) but exchange with other modes. XPBD's decays at
+  0.030&nbsp;s<sup>&minus;1</sup>, close to backward Euler's
+  <i>h&omega;</i><sup>2</sup>/2 = 0.026&nbsp;s<sup>&minus;1</sup> in
+  amplitude at 4&nbsp;Hz and 400 substeps, and only about 6% of the real
+  0.483&nbsp;s<sup>&minus;1</sup>. So on real jello XPBD, like mass-spring, needs explicit
+  viscosity, and nearly the same amount. This reverses what the energy test
+  suggests. There, a material roughly 20&times; stiffer than real jello vibrated
+  at about 25&nbsp;Hz with 150 substeps, so <i>h&omega;</i><sup>2</sup> was about 100&times; larger
+  than here, and numerical damping dominated.
+  Whether numerical damping matters depends on <i>h&omega;</i><sup>2</sup> relative to the real
+  damping, not on the solver alone.</p>
 
-<p><strong>Week 3 (Nov 23&ndash;29).</strong> Record real jello and fit stiffness and damping
-  to its oscillation frequency and decay. Run the stiffness, time-step and
-  resolution sweeps (up to 16<sup>3</sup> cells, 20,480 tets) with each volume term on
-  and off. Try graph-colored XPBD to remove the spin artifact. Tune <i>&sigma;</i><sub>a</sub> and
-  ior against photos of real jello.</p>
+<div class="table-wrap">
+<table id="tab-calib">
+  <caption><strong>Table 2.</strong> Calibration against the video. <i>&sigma;</i>: amplitude decay rate of
+    the sway; last column: decay with <i>&eta;</i> = 0 (numerical only).</caption>
+  <thead>
+    <tr><th></th><th class="num"><i>E</i> (Pa)</th><th class="num"><i>&eta;</i> (Pa&nbsp;s)</th><th class="num"><i>f</i> (Hz)</th><th class="num"><i>&sigma;</i> (s<sup>&minus;1</sup>)</th><th class="num"><i>&sigma;</i><sub><i>&eta;</i>=0</sub></th></tr>
+  </thead>
+  <tbody>
+    <tr><td>Real jello</td><td class="num"></td><td class="num"></td><td class="num">3.995</td><td class="num">0.483</td><td class="num"></td></tr>
+    <tr><td>Mass-spring (800)</td><td class="num">9847</td><td class="num">12.8</td><td class="num">4.005</td><td class="num">0.486</td><td class="num">0.011</td></tr>
+    <tr><td>XPBD (400)</td><td class="num">9939</td><td class="num">12.1</td><td class="num">4.004</td><td class="num">0.483</td><td class="num">0.030</td></tr>
+  </tbody>
+</table>
+</div>
 
-<p><strong>Week 4 (Nov 30&ndash;Dec 6).</strong> Freeze code on Dec 2 and render the final
-  sequences on all four laptops, at more samples per pixel for hero frames. Write
-  the final plots, paper, video and presentation. Volumetric scattering and a
-  deformation-aware medium remain stretch goals if time allows.</p>
+<figure id="fig-calib">
+  <img src="figures/K1-04_real-vs-sim.png"
+       alt="Two plots of sway in millimetres against time over about six seconds. Dots for the real jello and a line for the simulation oscillate together and decay together; the simulated peaks are slightly lower.">
+  <figcaption><strong>Figure 6.</strong> Sway of the top relative to the base after the push: the video's
+    30&nbsp;fps samples and the calibrated simulations (top: mass-spring, bottom:
+    XPBD). Frequency, decay and phase match; the simulated swings are about
+    15% smaller.</figcaption>
+</figure>
+
+<h3 id="sec-final">6.4 Final Scenes</h3>
+
+<p>Our demonstration scenes put the 10&nbsp;cm cube, with the calibrated material,
+  in two situations (<a href="#fig-final">Figure 7</a>). Dropped from 10&nbsp;cm, it squashes to
+  69&nbsp;mm on landing (89&nbsp;mm with uniform <i>k</i><sub>s</sub> = 150&nbsp;N/m springs, about
+  10&times; stiffer), rebounds tall and narrow,
+  bulges, and settles about 14% shorter than its rest height under its own
+  weight. On the plate, the block's sway resonance is 1.14&ndash;1.18&nbsp;Hz; we shake
+  at 1.5&nbsp;Hz, 10&nbsp;mm, just above it, which
+  gives 38&ndash;41&nbsp;mm of sway and 13&ndash;14&deg; of rocking without sliding (at
+  1&nbsp;Hz, 20&nbsp;mm XPBD tips over and slides off). The two solvers agree within 8%,
+  and the worst volume errors are 0.06&ndash;0.51%. Each sequence is 4&nbsp;s (121
+  frames) at 960&times;540 and 64&nbsp;spp, 6.5&nbsp;h in total
+  on one laptop (10-core Apple M1 Pro; 42&nbsp;s per drop frame, 55&nbsp;s per shake frame).</p>
+
+<figure id="fig-final">
+  <img src="figures/F1-01_final-filmstrip.jpg"
+       alt="Four rows of six rendered frames of a red jello cube. Top two rows: the cube falls, squashes flat, springs up tall, bulges and settles, for mass-spring and XPBD. Bottom two rows: the cube on a shaking plate leans left and right, for mass-spring and XPBD.">
+  <figcaption><strong>Figure 7.</strong> Final scenes with the calibrated material, mass-spring and XPBD.
+    Top: drop from 10&nbsp;cm (landing at 0.17&nbsp;s, rebound at 0.27&nbsp;s, bulge at
+    0.47&nbsp;s). Bottom: the plate shakes at 1.5&nbsp;Hz, 10&nbsp;mm from 1&nbsp;s.</figcaption>
+</figure>
+
+<h2 id="sec-limitations">7. Limitations and Future Work</h2>
+
+<p><strong>Amplitude.</strong> The simulated first swing is 15% smaller than the
+  real one. Candidate causes are the cup's size (we used a mean radius of
+  2.5&nbsp;cm; the image suggests about 2.63&nbsp;cm), the extrapolated top in the video
+  measurement, and slip between the jello and the plate, which our glued base
+  cannot represent.</p>
+
+<p><strong>Nonlinear damping.</strong> The real decay slows as the sway gets small
+  (windowed fits 0.49, 0.46, 0.35&nbsp;s<sup>&minus;1</sup>); linear viscosity cannot model this,
+  so we fit the first 4.5&nbsp;s. A single mode's frequency and decay also leave the
+  rest of the material (e.g. its resistance to compression) unconstrained.</p>
+
+<p><strong>Solvers.</strong> XPBD's sequential Gauss&ndash;Seidel pass adds a slow spurious
+  spin at low substep counts; a graph-colored or Jacobi pass would remove the
+  ordering dependence. Both solvers need hundreds of substeps for the soft
+  material; on the cylinder they run 2&ndash;3&times; slower than real time.</p>
+
+<p><strong>Rendering.</strong> No caustics, grain from long internal paths at
+  64&nbsp;spp, and a uniform medium without scattering; real jello is slightly
+  cloudy.</p>
+
+<h2 id="sec-conclusion">8. Conclusion</h2>
+
+<p>A calibrated pair of solvers, a mesh-independent material and a fitted camera
+  let us put simulated jello next to real jello and compare them directly. The
+  main lesson is about damping: XPBD's well-known numerical damping can either
+  dominate or be negligible depending on <i>h&omega;</i><sup>2</sup>, and only a measurement of
+  real damping tells which regime a scene is in. For this jello, both solvers
+  need the same physical viscosity.</p>
+
+<h2 id="sec-lessons">9. Lessons Learned</h2>
+
+<p>Most of our time went into problems that looked small. The cylinder mesh took
+  three tries: splitting prisms by vertex index turned a push along <i>x</i> into
+  sway along <i>z</i>, and ordering by angle traded that for a twist. A
+  tetrahedralization's symmetry is part of the material, and the way to test it
+  is to push the jello and check that nothing else moves. Giving every spring
+  the same stiffness made the material depend on the mesh, so a fit on the
+  cylinder would have meant nothing for the cube; weighting springs by volume
+  was a small change that let us calibrate once and reuse the result. What we
+  learned on our stiff test material did not carry over to real jello: XPBD's
+  numerical damping dominated there but was negligible after calibration, and
+  the softer material needed more XPBD substeps, not fewer. Finally, checking
+  each component against a closed-form answer (the frustum's volume, Coulomb's
+  stopping distance, a slab's transmittance) and the whole pipeline against
+  real video is what let us trust our results, since two solvers that each look
+  plausible can still both be wrong.</p>
 
 <h2>References</h2>
 <ol class="references">
-  <li id="ref-macklin2016">M. Macklin, M. Müller, N. Chentanez. “<a href="https://matthias-research.github.io/pages/publications/XPBD.pdf">XPBD: Position-Based Simulation of Compliant Constrained Dynamics</a>.” <em>Motion in Games</em>, 2016.</li>
-  <li id="ref-pharr2023">M. Pharr, W. Jakob, G. Humphreys. <em><a href="https://pbr-book.org/4ed/contents">Physically Based Rendering: From Theory to Implementation</a></em>, 4th ed., 2023. Ch. 11 (Volume Scattering) and Ch. 14 (Light Transport II: Volume Rendering).</li>
+  <li id="ref-bhat2003">K. S. Bhat, C. D. Twigg, J. K. Hodgins, P. K. Khosla, Z. Popović, S. M. Seitz. “<a href="https://doi.org/10.2312/SCA03/037-051">Estimating Cloth Simulation Parameters from Video</a>.” <em>Symposium on Computer Animation (SCA)</em>, 2003, 37&ndash;51.</li>
+  <li id="ref-davis2015">A. Davis, K. L. Bouman, J. G. Chen, M. Rubinstein, F. Durand, W. T. Freeman. “Visual Vibrometry: Estimating Material Properties from Small Motions in Video.” <em>IEEE Conference on Computer Vision and Pattern Recognition (CVPR)</em>, 2015, 5335&ndash;5343.</li>
+  <li id="ref-hairer2006">E. Hairer, C. Lubich, G. Wanner. <em><a href="https://doi.org/10.1007/3-540-30666-8">Geometric Numerical Integration: Structure-Preserving Algorithms for Ordinary Differential Equations</a></em>, 2nd ed. Springer, 2006.</li>
+  <li id="ref-lloyd2007">B. A. Lloyd, G. Székely, M. Harders. “Identification of Spring Parameters for Deformable Object Simulation.” <em>IEEE Transactions on Visualization and Computer Graphics</em> 13(5), 2007, 1081&ndash;1094.</li>
+  <li id="ref-macklin2016">M. Macklin, M. Müller, N. Chentanez. “<a href="https://doi.org/10.1145/2994258.2994272">XPBD: Position-Based Simulation of Compliant Constrained Dynamics</a>.” <em>Motion in Games (MIG)</em>, 2016, 49&ndash;54.</li>
+  <li id="ref-macklin2019">M. Macklin, K. Storey, M. Lu, P. Terdiman, N. Chentanez, S. Jeschke, M. Müller. “<a href="https://doi.org/10.1145/3309486.3340247">Small Steps in Physics Simulation</a>.” <em>Symposium on Computer Animation (SCA)</em>, 2019.</li>
+  <li id="ref-pharr2023">M. Pharr, W. Jakob, G. Humphreys. <em><a href="https://pbr-book.org/4ed/contents">Physically Based Rendering: From Theory to Implementation</a></em>, 4th ed. MIT Press, 2023.</li>
 </ol>
 
 </main>
