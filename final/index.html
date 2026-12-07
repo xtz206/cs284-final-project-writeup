@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simulating and Path-Tracing Translucent Jello</title>
+<style>
+body{font:17px/1.55 system-ui,sans-serif;color:#25202a;margin:0;background:#fffaf7}main{max-width:880px;margin:auto;padding:32px 24px 64px}h1,h2,h3{line-height:1.15}h1{font-size:clamp(2rem,6vw,3.8rem);margin:.3em 0}h2{color:#81284d;margin-top:1.3em}h3{margin-bottom:.25em}p{margin:.45em 0 .85em}a{color:#81284d}img,video{display:block;width:100%;border-radius:8px}figure{margin:1em 0}figcaption{font-size:.84em;margin-top:.45em}.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px}.pair img{height:clamp(110px,23vw,210px);object-fit:contain;background:#f1e8e9}.clip-print{display:none}.eyebrow{font-weight:700;color:#81284d}.pending{font-size:.88em}
+@media print{@page{size:letter;margin:.55in}body{font-size:10pt;background:white}main{padding:0}h1{font-size:26pt}h2{margin-top:12pt}p,figure{margin-bottom:7pt}section.sheet{break-before:page}figure{break-inside:avoid}.pair img{height:132pt}video{display:none}.clip-print{display:block;width:auto;max-height:150pt;max-width:100%}}
+</style>
+<main>
+<header>
+<p class="eyebrow">UC Berkeley · CS 184/284A · Fall 2026</p>
+<h1>Simulating and Path-Tracing Translucent Jello</h1>
+<p>Eric Wu · Wenxuan Yuan · Arthur Yu · Alex Dils</p>
+<p><a href="https://ericwu17.github.io/cs284-final-project-proposal/">Project proposal</a> · <a href="https://github.com/ericwu17/284-final-project">Source repository</a> · <a href="assets/showcase.mp4">Showcase clip</a></p>
+<p class="pending">Final deliverables webpage, paper PDF, shareable presentation slides, and full project video links pending confirmation.</p>
+</header>
+<h2>Abstract</h2>
+<p>We built two volumetric soft-body solvers and a path-traced rendering pipeline for translucent gelatin. A mass–spring solver and an Extended Position-Based Dynamics (XPBD) solver share a tetrahedral mesh and preserve its volume during large deformations. We fitted each solver to a filmed Jell-O cup using its oscillation frequency and amplitude decay. The simulated motion stays in phase with the recording for over five seconds, although its first swing is smaller. A dielectric boundary and wavelength-dependent absorption reproduce the refraction and deeper color visible through thicker parts of the block.</p>
+<h2>Technical approach</h2>
+<h3>Volumetric simulation</h3>
+<p>We started with the HW4 cloth simulator and replaced the cloth surface with a volumetric tetrahedral mesh. The demo block uses a regular 8 × 8 × 8 grid split into 2,560 tetrahedra. The cup-shaped sample is modeled as a frustum with 3,600 tetrahedra. Both solvers use the same geometry and support gravity, ground contact with friction, and motion driven by a kinematic plate.</p>
+<p>Our mass–spring solver places a spring on each tetrahedral edge and integrates forces with semi-implicit Euler. Our XPBD solver instead imposes compliant edge-length constraints. Edge resistance alone allowed the block to collapse under impact, so we added a per-tetrahedron volume penalty to mass–spring and a compliant volume constraint to XPBD. In the final scenes the measured volume error ranged from 0.06% to 0.51%.</p>
+<h3>Path tracing</h3>
+<p>We export the deformed boundary as a smooth-shaded surface for each frame and load it into our HW3 path tracer. We added a smooth dielectric material with Fresnel reflection and refraction, then attenuated the light traveling through the interior with Beer–Lambert absorption. The absorption varies across color channels, so long paths through the jello appear more saturated. As the block squashes, its curved sides bend rays and magnify objects behind it.</p>
+<div class="pair">
+<figure><img src="assets/baseline.png" alt="Baseline test scene with a dark glass sphere"><figcaption>HW3 starting point. The glass test sphere appears dark before the dielectric material is added.</figcaption></figure>
+<figure><img src="assets/hero.png" alt="Translucent red gelatin refracting spheres behind it"><figcaption>Final path-traced mass–spring render. The deformed gelatin refracts and magnifies background objects.</figcaption></figure>
+</div>
+<section class="sheet">
+<h2>Calibration and results</h2>
+<p>We tracked a real Jell-O cup after pushing its plate about 16.9 mm over 0.265 s. Over a 4.5 s fitting window, a damped oscillation fit gave a frequency of <strong>3.995 Hz</strong> and an amplitude decay rate of <strong>0.483 s⁻¹</strong>. We tuned effective stiffness against frequency and viscosity against decay, then matched the simulated camera to the phone footage. The silhouette overlap was 0.96 IoU. The fitted mass–spring and XPBD frequencies were 4.005 and 4.004 Hz, respectively.</p>
+<div class="pair">
+<figure><img src="assets/calibration.png" alt="Tracked real motion plotted against simulated motion"><figcaption>The tracked and simulated motion stay in phase for over five seconds. The fitted simulated amplitude is about 8.1–8.2 mm versus 9.6 mm in the recording.</figcaption></figure>
+<figure><img src="assets/energy.png" alt="Energy decay curves for different solver substep settings"><figcaption>Substep sensitivity in the stiff-material test. At 150 substeps, XPBD loses 96% of its energy in 0.33 s.</figcaption></figure>
+</div>
+<h3>Separating numerical and material damping</h3>
+<p>With material viscosity set to zero and stiffness refit to retain the measured frequency, amplitude still decayed at 0.011 s⁻¹ for mass–spring and 0.030 s⁻¹ for XPBD. The latter is about 6% of the measured real-world decay rate. With material viscosity enabled, the fitted effective stiffnesses were 9.85 and 9.94 kPa, and the fitted viscosities were 12.8 and 12.1 Pa·s, respectively. We used 800 substeps for the mass–spring fit and 400 for XPBD.</p>
+<h3>What we learned</h3>
+<p>Damping depends on the material and the solver settings. The stiff test shows how strongly numerical damping can affect an apparent material response. For the softer filmed sample, both solvers still required similar physical viscosity. The mismatch in the first swing also shows what a fit based on frequency and decay leaves unresolved. Our comparison characterizes the filmed push and the tested scenes. It does not establish accuracy across other shapes or load conditions.</p>
+</section>
+<section class="sheet">
+<h2>Showcase</h2>
+<figure><video controls preload="metadata" poster="assets/showcase.png" src="assets/showcase.mp4"></video><img class="clip-print" src="assets/showcase.png" alt="Frames comparing real and simulated gelatin"><figcaption>Real Jell-O on the left and the calibrated, path-traced mass–spring simulation on the right.</figcaption></figure>
+<h2>Team contributions</h2>
+<ul>
+<li><strong>Eric Wu</strong> developed the volumetric soft-body solvers and path-tracing pipeline, and prepared the final renders and comparison assets.</li>
+<li><strong>Wenxuan Yuan</strong> handled final video production, bringing together the project’s renders, comparisons, and narration.</li>
+<li><strong>Arthur Yu</strong> drafted the final project web report and prepared milestone slides presenting the rendered comparisons and volume-preservation results.</li>
+<li><strong>Alex Dils</strong> took responsibility for explaining the tetrahedral mesh, solver comparison, and volume preservation in the final video.</li>
+</ul>
+<h2>References</h2>
+<ol>
+<li>Macklin, M., Müller, M., and Chentanez, N. 2016. <a href="https://matthias-research.github.io/pages/publications/XPBD.pdf">XPBD: Position-Based Simulation of Compliant Constrained Dynamics</a>. Motion in Games.</li>
+<li>UC Berkeley CS 184/284A course starter code, Homework 3 (path tracing) and Homework 4 (cloth simulation).</li>
+<li><a href="https://ericwu17.github.io/cs284-final-project-proposal/">Team project proposal</a> and <a href="https://github.com/ericwu17/284-final-project">implementation repository</a>.</li>
+<li>Project data at commit <a href="https://github.com/ericwu17/284-final-project/commit/6cb0536c9d19c8ed0be02109ff0f34afe6477bfc">6cb0536</a>: <a href="https://github.com/ericwu17/284-final-project/blob/6cb0536c9d19c8ed0be02109ff0f34afe6477bfc/media/K1_calibration/K1-03_fit.json">solver calibration fits</a> and <a href="https://github.com/ericwu17/284-final-project/blob/6cb0536c9d19c8ed0be02109ff0f34afe6477bfc/media/E1_energy/E1-03_energy-decay-vs-substeps.csv">energy decay data</a>.</li>
+</ol>
+</section>
+</main>
+</html>
